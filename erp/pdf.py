@@ -62,6 +62,39 @@ def page_text(path, index=0):
             page.close()
 
 
+def page_words(path, index=0):
+    """Words of a digital page with their boxes (points, y downwards). [] for scans."""
+    words = []
+    with _open(path) as doc:
+        if index >= len(doc):
+            return words
+        page = doc[index]
+        tp = page.get_textpage()
+        try:
+            height = page.get_height()
+            cur = None
+            for i in range(tp.count_chars()):
+                ch = tp.get_text_range(i, 1)
+                if not ch or ch.isspace() or ch in "\r\n\ufffe":
+                    cur = None
+                    continue
+                l, b, r, t = tp.get_charbox(i)
+                box = {"x0": l, "y0": height - t, "x1": r, "y1": height - b}
+                size = max(1, box["y1"] - box["y0"], cur["y1"] - cur["y0"] if cur else 0)
+                if cur and box["x0"] - cur["x1"] < 0.3 * size and box["y1"] > cur["y0"] and box["y0"] < cur["y1"] + 0.2 * size:
+                    cur["text"] += ch
+                    cur["x1"] = max(cur["x1"], box["x1"])
+                    cur["y0"] = min(cur["y0"], box["y0"])
+                    cur["y1"] = max(cur["y1"], box["y1"])
+                else:
+                    cur = dict(box, text=ch)
+                    words.append(cur)
+        finally:
+            tp.close()
+            page.close()
+    return words
+
+
 def render(path, index=0, dpi=150, grayscale=False, rotation=0):
     """Render one page to a PIL image, optionally turned clockwise by `rotation` degrees."""
     with _open(path) as doc:

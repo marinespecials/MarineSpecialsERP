@@ -135,3 +135,27 @@ def test_old_layout_fields():
     names = {}
     assert naming.remember(f, "ΙΣΧΥΣ ΑΕ", names) and names == {"094123456": "ΙΣΧΥΣ_ΑΕ"}
     assert not naming.remember({"vat": "800555111"}, "US", names, own_vats={"800555111"})
+
+
+TABLE = os.path.join(HERE, "table_invoices.pdf")   # 2 scanned invoices, header row ΣΕΙΡΑ | ΑΡΙΘΜΟΣ | ΗΜΕΡΟΜΗΝΙΑ, values below
+
+
+@needs_ocr
+def test_table_layout_invoices():
+    infos = [analyze.analyze_page(TABLE, i) for i in range(2)]
+    assert [(i["invoice"], i["date"], i["vat"]) for i in infos] == [
+        ("ΤΔΑ47", "2026-10-06", "047686555"), ("ΤΔΑ48", "2026-10-08", "047686555")]   # issuer, not customer
+    assert "ΚΑΤΣΙΡΟΥΜΠΑΣ" in infos[0]["company"]
+    assert analyze.smart_split(infos)[0] == [0, 1]
+
+
+def test_table_fields_from_words():
+    from erp import layout
+
+    def w(t, x, y, width=60, h=12):
+        return {"text": t, "x0": x, "y0": y, "x1": x + width, "y1": y + h}
+    words = [w("ΣΕΙΡΑ", 100, 100), w("ΑΡΙΘΜΟΣ", 200, 100), w("ΗΜΕΡΟΜΗΝΙΑ", 300, 100, 90),
+             w("ΤΔΑ", 110, 125, 30), w("47", 215, 125, 20), w("6/10/2026", 305, 125, 70),
+             w("Invoice", 100, 300), w("No:", 165, 300, 25), w("OG-1", 195, 300, 40), w("Page", 100, 320), w("1", 165, 320, 8)]
+    tf = layout.table_fields(words)
+    assert tf == {"series": "ΤΔΑ", "number": "47", "date": "2026-10-06"} and layout.invoice_from_table(tf) == "ΤΔΑ47"

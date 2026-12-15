@@ -16,6 +16,7 @@ from .. import pdf, analyze, naming, sender
 from . import common
 from .common import RED, DateField
 from .viewer import PageViewer, FullscreenViewer
+from .autoname import AutoNameDialog
 
 DOC_COLORS = ["#1D7FA6", "#D68910", "#1E8449", "#8E44AD", "#C0392B", "#16A085", "#B7950B", "#2E4053"]
 
@@ -270,6 +271,10 @@ class WorkPage(QWidget):
         self.queue.setContextMenuPolicy(Qt.CustomContextMenu)
         self.queue.customContextMenuRequested.connect(self.queue_menu)
         ll.addWidget(self.queue, 1)
+        self.btn_autoname = QPushButton("✨ Auto-name all")
+        self.btn_autoname.setToolTip("Read every PDF in the inbox and rename them to COMPANY_INVOICE_DATE")
+        self.btn_autoname.clicked.connect(self.auto_name_all)
+        ll.addWidget(self.btn_autoname)
         self.queue_info = QLabel("", objectName="muted", wordWrap=True)
         ll.addWidget(self.queue_info)
         split.addWidget(left)
@@ -483,6 +488,25 @@ class WorkPage(QWidget):
         if self.current == path:
             self.current = target
         self.rescan()
+
+    def auto_name_all(self):
+        files = [self.queue.item(i).data(Qt.UserRole) for i in range(self.queue.count())
+                 if not self.queue.item(i).isHidden()]
+        if not files:
+            return
+        if self._job:
+            self._job.set()
+        dlg = AutoNameDialog(self, files, self.ctx, self.states)
+        if dlg.exec() and dlg.renamed:
+            moved = dict(dlg.renamed)
+            if self.current in moved:
+                self.current = moved[self.current]
+            self.ctx.status.emit(f"✔ Renamed {len(dlg.renamed)} file(s)")
+            self.rescan()
+        elif self.current and self.current in self.states:
+            st = self.states[self.current]
+            if any(i is None for i in st.infos):
+                self.start_analysis(st)
 
     def open_external(self):
         p = self.selected_file()
@@ -932,7 +956,7 @@ class WorkPage(QWidget):
         bits = [x for x in (fields.get("vat") and f"ΑΦΜ {fields['vat']}", fields.get("mark") and f"ΜΑΡΚ {fields['mark']}") if x]
         card.info.setText(("⏳ reading…  " if reading else "") +
                           (" · ".join(bits) if bits else ("" if reading else
-                           ("" if fields.get("invoice") or fields.get("date") else "Nothing recognised - fill in the boxes"))))
+                           ("" if fields.get("invoice") or fields.get("date") or edits else "Nothing recognised - fill in the boxes"))))
 
     def collect_parts(self):
         st = self.states.get(self.current)

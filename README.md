@@ -17,6 +17,11 @@ file from its contents and saves it to Google Drive.**
   **Full screen** (or F11 / double-click). Ctrl + wheel over the thumbnails resizes them.
 - **Name boxes like v1:** each document has **Company**, **Invoice #** and **Date** boxes, filled in from the page.
   The file name (`COMPANY_INVOICE_DATE.pdf`) updates as you type. *✎ Type full name* lets you write any name.
+- **Reads table-style invoices:** headers like *ΣΕΙΡΑ | ΑΡΙΘΜΟΣ | ΗΜΕΡΟΜΗΝΙΑ* with the values underneath
+  give e.g. `ΤΔΑ47` + `06/10/2026`. Scans are cleaned first (grey bars and table lines removed), and the issuer's ΑΦΜ
+  is preferred over the customer's.
+- **✨ Auto-name all:** renames every PDF in the inbox to `COMPANY_INVOICE_DATE` in one go. You check the list first,
+  and duplicates and unsure names are left unticked.
 - **Rename anything:** press **F2** on a file in the list to rename it with the same three boxes. The app never keeps
   files locked.
 - **Keeps a history** of everything it saved, with Open / Show in folder.

@@ -1,7 +1,7 @@
 """Read each page (text layer or OCR), straighten scans, and find where documents start."""
 import re
 
-from . import pdf, ocr, qr
+from . import pdf, ocr, qr, layout
 from .parser import parse_invoice, normalize, guess_company
 
 MIN_TEXT_CHARS = 40
@@ -16,9 +16,14 @@ def analyze_page(path, index, lang="ell+eng", own_vats=(), auto_rotate=True):
     """Everything we can learn about one page. Slow for scans (OCR) - run in the background."""
     info = {"index": index, "blank": False, "rotation": 0, "source": "text", "text": ""}
     text = pdf.page_text(path, index)
-    qr_texts = []
+    qr_texts, words, height = [], [], 0
     if has_usable_text(text):
         qr_texts = qr.read_qr_codes(path, index)
+        try:
+            words = pdf.page_words(path, index)
+            height = pdf.page_size(path, index)[1]
+        except Exception:
+            words = []
     else:
         img = pdf.render(path, index, ocr.OCR_DPI, grayscale=True)
         if pdf.is_blank(img):
@@ -29,18 +34,30 @@ def analyze_page(path, index, lang="ell+eng", own_vats=(), auto_rotate=True):
                 info["rotation"] = ocr.detect_rotation(img)
                 if info["rotation"]:
                     img = img.rotate(-info["rotation"], expand=True)
-            text = ocr.ocr_image(img, lang)
+            words = ocr.ocr_words(img, lang)
+            height = img.height
+            text = layout.text_from_words(words)
             info["source"] = "ocr"
         else:
             info["source"] = "none"
         qr_texts = qr.read_qr_codes(None, image=img)
+    return _fields(info, text, words, height, own_vats, qr_texts)
 
-    f = parse_invoice(text, [], set(own_vats), qr_texts)
+
+def _fields(info, text, words, height, own_vats, qr_texts):
+    own = set(own_vats)
+    f = parse_invoice(text, [], own, qr_texts)
+    text_norm = normalize(text)
     lines = [l for l in text.splitlines() if l.strip()]
-    m = PAGE_RE.search(normalize(text))
+    tf = layout.table_fields(words) if words else {}
+    vats = layout.ordered_vats(text_norm, own) or ([f["supplier_vat"]] if f["supplier_vat"] else [])
+    company = (layout.company_from_layout(words, height) if words else "") or guess_company(lines)
+    m = PAGE_RE.search(text_norm)
     info.update(
-        text=text, vat=f["supplier_vat"], invoice=f["invoice"], date=f["date"], mark=f["mark"],
-        total=f["total"], company=guess_company(lines), qr=qr_texts[0] if qr_texts else "",
+        text=text, vat=vats[0] if vats else "",
+        invoice=layout.invoice_from_table(tf) or f["invoice"],
+        date=tf.get("date") or f["date"], mark=f["mark"], total=f["total"], company=company,
+        qr=qr_texts[0] if qr_texts else "",
         page_no=int(m.group(1)) if m else None, page_of=int(m.group(2)) if m else None,
     )
     return info
