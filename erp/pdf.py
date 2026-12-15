@@ -35,6 +35,19 @@ def page_count(path):
         return len(doc)
 
 
+def page_size(path, index=0):
+    """(width, height) in points as displayed (the page's own rotation applied)."""
+    with _open(path) as doc:
+        page = doc[index]
+        try:
+            w, h = page.get_size()
+            if page.get_rotation() in (90, 270):
+                w, h = h, w
+            return w, h
+        finally:
+            page.close()
+
+
 def page_text(path, index=0):
     """Embedded text of one page ('' for scanned pages)."""
     with _open(path) as doc:

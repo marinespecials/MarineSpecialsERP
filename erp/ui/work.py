@@ -5,7 +5,7 @@ import shutil
 import threading
 
 from PIL import Image, ImageDraw, ImageQt
-from PySide6.QtCore import Qt, QTimer, QFileSystemWatcher, QSize, Signal
+from PySide6.QtCore import Qt, QTimer, QFileSystemWatcher, QSize, Signal, QEvent
 from PySide6.QtGui import QPixmap, QIcon, QShortcut, QKeySequence, QAction
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QListWidget, QListWidgetItem, QSplitter, QLineEdit,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from .. import pdf, analyze, naming, sender
 from . import common
 from .common import RED, DateField
+from .viewer import PageViewer, FullscreenViewer
 
 DOC_COLORS = ["#1D7FA6", "#D68910", "#1E8449", "#8E44AD", "#C0392B", "#16A085", "#B7950B", "#2E4053"]
 
@@ -220,7 +221,8 @@ class WorkPage(QWidget):
         self.states = {}           # path -> FileState (kept while the app runs)
         self.current = None
         self._job = None           # cancel flag of the running analysis
-        self.thumb_w = 150
+        self.thumb_w = 120
+        self._focus_keys = {}      # name-box widget -> document key (to show that document's page)
         self.setAcceptDrops(True)
 
         self.watcher = QFileSystemWatcher(self)
@@ -297,7 +299,8 @@ class WorkPage(QWidget):
             b.clicked.connect(fn)
             bar.addWidget(b)
         bar.addStretch()
-        self.zoom = QSlider(Qt.Horizontal, minimum=90, maximum=300, value=self.thumb_w)
+        self.zoom = QSlider(Qt.Horizontal, minimum=70, maximum=300, value=self.thumb_w)
+        self.zoom.setToolTip("Thumbnail size  (Ctrl + wheel over the pages)")
         self.zoom.setFixedWidth(110)
         self.zoom.valueChanged.connect(self.set_thumb_size)
         bar.addWidget(QLabel("🔍"))
@@ -314,9 +317,19 @@ class WorkPage(QWidget):
         self.grid.setContextMenuPolicy(Qt.CustomContextMenu)
         self.grid.customContextMenuRequested.connect(self.page_menu)
         self.grid.itemDoubleClicked.connect(self.preview)
+        self.grid.currentItemChanged.connect(self.on_page_selected)
+        self.grid.viewport().installEventFilter(self)
         self.empty = QLabel("Choose an inbox folder, or drag PDFs here.", objectName="muted", alignment=Qt.AlignCenter)
         ml.addWidget(self.empty)
-        ml.addWidget(self.grid, 1)
+        self.viewer = PageViewer()
+        self.viewer.page_changed.connect(self.select_page_quietly)
+        self.viewer.fullscreen_requested.connect(lambda: self.preview(None))
+        self.vsplit = QSplitter(Qt.Vertical)
+        self.vsplit.addWidget(self.grid)
+        self.vsplit.addWidget(self.viewer)
+        self.vsplit.setStretchFactor(1, 1)
+        self.vsplit.setSizes([250, 600])
+        ml.addWidget(self.vsplit, 1)
         split.addWidget(mid)
 
         # ---- documents
@@ -351,6 +364,7 @@ class WorkPage(QWidget):
         QShortcut(QKeySequence("L"), self.grid, lambda: self.rotate(-90))
         QShortcut(QKeySequence(Qt.Key_Delete), self.grid, self.toggle_remove)
         QShortcut(QKeySequence("F2"), self.queue, self.rename_file)
+        QShortcut(QKeySequence("F11"), self, lambda: self.preview(None))
         QShortcut(QKeySequence("Ctrl+Return"), self, lambda: self.send(False))
         self.set_enabled(False)
 
@@ -495,6 +509,7 @@ class WorkPage(QWidget):
     def clear_current(self):
         self.current = None
         self.grid.clear()
+        self.viewer.clear()
         self.refresh_docs()
         self.set_enabled(False)
         self.status.setText("")
@@ -518,6 +533,7 @@ class WorkPage(QWidget):
         self.set_enabled(True)
         self.build_grid()
         self.refresh_docs()
+        self.viewer.set_document(path, self.viewer_pages(st), 0)
         if any(t is None for t in st.thumbs):
             common.run_async(lambda: pdf.render_all(path, 40), lambda imgs: self.got_thumbs(path, imgs),
                              lambda e: self.status.setText(f"❌ {e}"), pool=common.analysis_pool)
@@ -568,6 +584,8 @@ class WorkPage(QWidget):
             self.update_page_item(i)
             self.update_status(st)
             self._names_timer.start()
+            if info.get("rotation") and self.viewer.current_page() == i:
+                self.sync_viewer()
 
     def update_status(self, st):
         done = sum(x is not None for x in st.infos)
@@ -625,8 +643,11 @@ class WorkPage(QWidget):
     def build_grid(self):
         st = self.states.get(self.current)
         sel = {it.data(Qt.UserRole) for it in self.grid.selectedItems()}
+        cur = self.grid.currentRow()
+        self.grid.blockSignals(True)          # rebuilding must not move the big viewer
         self.grid.clear()
         if not st:
+            self.grid.blockSignals(False)
             return
         self.grid.setIconSize(QSize(self.thumb_w + 12, int(self.thumb_w * 1.45) + 12))
         docs = {p["index"]: d for d in st.documents() for p in d["pages"]}
@@ -638,6 +659,9 @@ class WorkPage(QWidget):
             self.grid.addItem(it)
             if p["index"] in sel:
                 it.setSelected(True)
+        if 0 <= cur < self.grid.count():
+            self.grid.setCurrentRow(cur, self.grid.selectionModel().SelectionFlag.NoUpdate)
+        self.grid.blockSignals(False)
 
     def update_page_item(self, i):
         st = self.states.get(self.current)
@@ -663,6 +687,7 @@ class WorkPage(QWidget):
     def changed(self, structure=True):
         self.build_grid()
         self.refresh_docs()
+        self.sync_viewer()
 
     # ---- editing
     def toggle_cut(self):
@@ -744,11 +769,64 @@ class WorkPage(QWidget):
             m.addAction(a)
         m.exec(self.grid.viewport().mapToGlobal(pos))
 
+    def viewer_pages(self, st):
+        return [(p["index"], p["rot"]) for p in st.pages if not p["removed"]] or [(p["index"], p["rot"]) for p in st.pages]
+
+    def sync_viewer(self):
+        """Keep the big viewer in step with rotations / removed pages."""
+        st = self.states.get(self.current)
+        if not st:
+            self.viewer.clear()
+            return
+        cur = self.viewer.current_page() if self.viewer.path == st.path else None
+        pages = self.viewer_pages(st)
+        pos = next((n for n, (i, _) in enumerate(pages) if i == cur), 0)
+        self.viewer.set_document(st.path, pages, pos)
+
+    def on_page_selected(self, it, _prev=None):
+        st = self.states.get(self.current)
+        if st and it is not None:
+            idx = it.data(Qt.UserRole)
+            if st.pages[idx]["removed"]:
+                # show removed pages too, so you can decide to restore them
+                self.viewer.set_document(st.path, [(p["index"], p["rot"]) for p in st.pages], idx)
+            else:
+                if self.viewer.path != st.path or idx not in [i for i, _ in self.viewer.pages]:
+                    self.sync_viewer()
+                self.viewer.show_page(idx)
+
+    def select_page_quietly(self, idx):
+        if 0 <= idx < self.grid.count():
+            self.grid.blockSignals(True)
+            self.grid.clearSelection()
+            self.grid.setCurrentRow(idx)
+            self.grid.item(idx).setSelected(True)
+            self.grid.scrollToItem(self.grid.item(idx))
+            self.grid.blockSignals(False)
+
+    def focus_doc(self, key):
+        """A document card was clicked / a name box got focus: show that document's first page."""
+        st = self.states.get(self.current)
+        if st and self.viewer.current_page() not in [p["index"] for p in (self.doc_by_key(st, key) or {"pages": []})["pages"]]:
+            self.select_page_quietly(key)
+            self.on_page_selected(self.grid.item(key))
+
+    def eventFilter(self, obj, ev):
+        if obj is self.grid.viewport() and ev.type() == QEvent.Wheel and ev.modifiers() & Qt.ControlModifier:
+            self.zoom.setValue(self.zoom.value() + (15 if ev.angleDelta().y() > 0 else -15))
+            return True
+        if ev.type() == QEvent.FocusIn and obj in self._focus_keys:
+            self.focus_doc(self._focus_keys[obj])
+        return super().eventFilter(obj, ev)
+
     def preview(self, it):
         st = self.states.get(self.current)
-        if st and it:
-            i = it.data(Qt.UserRole)
-            PreviewDialog(self, st.path, i, st.pages[i]["rot"]).exec()
+        if not st:
+            return
+        idx = it.data(Qt.UserRole) if it is not None else (self.viewer.current_page() or 0)
+        pages = self.viewer_pages(st)
+        pos = next((n for n, (i, _) in enumerate(pages) if i == idx), 0)
+        FullscreenViewer(self, st.path, pages, pos).exec()
 
     # ================================================================ documents panel
     def doc_fields(self, st, doc):
@@ -780,6 +858,7 @@ class WorkPage(QWidget):
                 if w:
                     w.deleteLater()
             self._cards = {}
+            self._focus_keys = {}
             for doc in docs:
                 card = self.doc_card(st, doc)
                 self._cards[doc["key"]] = card
@@ -820,6 +899,10 @@ class WorkPage(QWidget):
             card.nf.user = {}
             self.fill_card(st, self.doc_by_key(st, key), card, any(i is None for i in st.infos))
 
+        card.mousePressEvent = lambda e, k=key: self.focus_doc(k)
+        for wdg in (card.nf.company.lineEdit(), card.nf.invoice, card.nf.date, card.nf.custom):
+            self._focus_keys[wdg] = key
+            wdg.installEventFilter(self)
         card.nf.edited.connect(typed)
         card.nf.submitted.connect(lambda: self.send(False))
         card.nf.reset_btn.clicked.connect(reset)

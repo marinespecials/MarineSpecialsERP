@@ -12,6 +12,9 @@ file from its contents and saves it to Google Drive.**
   Correct a supplier name once and it's remembered by ΑΦΜ.
 - **Sends to Google Drive:** files go into your Drive for desktop folder, optionally into `{year}` / `{month}`
   subfolders. The original scan moves to `Inbox\_done`.
+- **Big page viewer:** click a page (or a document card) to see it large under the thumbnails.
+  **Ctrl + mouse wheel** zooms, the wheel scrolls and moves to the next page, *Fit width / Fit page*,
+  **Full screen** (or F11 / double-click). Ctrl + wheel over the thumbnails resizes them.
 - **Name boxes like v1:** each document has **Company**, **Invoice #** and **Date** boxes, filled in from the page.
   The file name (`COMPANY_INVOICE_DATE.pdf`) updates as you type. *✎ Type full name* lets you write any name.
 - **Rename anything:** press **F2** on a file in the list to rename it with the same three boxes. The app never keeps
