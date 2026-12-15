@@ -62,6 +62,16 @@ def page_text(path, index=0):
             page.close()
 
 
+def page_frame(path, index=0):
+    """(width, height, rotation) of the page as stored, before its own /Rotate is applied."""
+    with _open(path) as doc:
+        page = doc[index]
+        try:
+            return page.get_width(), page.get_height(), page.get_rotation() % 360
+        finally:
+            page.close()
+
+
 def page_words(path, index=0):
     """Words of a digital page with their boxes (points, y downwards). [] for scans."""
     words = []

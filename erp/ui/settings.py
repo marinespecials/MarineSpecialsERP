@@ -79,12 +79,25 @@ class SettingsPage(QWidget):
         row.addWidget(clear)
         row.addStretch()
         f.addRow("Learned suppliers", row)
+        self.spots_label = QLabel(objectName="muted")
+        clear2 = QPushButton("Forget learned positions")
+        clear2.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+        clear2.clicked.connect(self.clear_spots)
+        row2 = QHBoxLayout()
+        row2.addWidget(self.spots_label)
+        row2.addWidget(clear2)
+        row2.addStretch()
+        f.addRow("Learned positions", row2)
+        f.addRow("", QLabel("Click a word on the page to fill Company / Invoice # / Date. The app then remembers where "
+                            "that supplier prints the invoice number and date, and reads that spot first next time.",
+                            objectName="muted", wordWrap=True))
 
         f = self.group("Scans")
         self.w["smart_split_on_open"] = QCheckBox("Smart split automatically when a PDF is opened")
         self.w["auto_rotate"] = QCheckBox("Straighten sideways / upside-down scanned pages")
         self.w["remove_blank"] = QCheckBox("Remove blank pages (empty backs of double-sided scans)")
-        for k in ("smart_split_on_open", "auto_rotate", "remove_blank"):
+        self.w["show_boxes"] = QCheckBox("Show coloured boxes on the page where Company / Invoice # / Date were found")
+        for k in ("smart_split_on_open", "auto_rotate", "remove_blank", "show_boxes"):
             f.addRow("", self.w[k])
         self.w["ocr_languages"] = QLineEdit()
         f.addRow("OCR languages", self.w["ocr_languages"])
@@ -159,6 +172,7 @@ class SettingsPage(QWidget):
                 w.setText(str(v or ""))
         n = len(self.ctx.store.names)
         self.names_label.setText(f"{n} supplier name(s) remembered")
+        self.spots_label.setText(f"{len(self.ctx.store.templates)} supplier layout(s) learned")
         probs = ocr.problems()
         self.ocr_status.setText(("✔ OCR ready (" + (ocr.languages() or "") + ")") if not probs else "⚠ " + " ".join(probs))
         self.update_example()
@@ -187,6 +201,12 @@ class SettingsPage(QWidget):
         if QMessageBox.question(self, "Forget names", "Forget all supplier names the app has learned?") == QMessageBox.Yes:
             self.ctx.store.names.clear()
             self.ctx.store.save_names()
+            self.load()
+
+    def clear_spots(self):
+        if QMessageBox.question(self, "Forget positions", "Forget where each supplier prints the invoice number and date?") == QMessageBox.Yes:
+            self.ctx.store.templates.clear()
+            self.ctx.store.save_templates()
             self.load()
 
     def save(self):

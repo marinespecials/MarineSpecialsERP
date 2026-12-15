@@ -159,3 +159,18 @@ def test_table_fields_from_words():
              w("Invoice", 100, 300), w("No:", 165, 300, 25), w("OG-1", 195, 300, 40), w("Page", 100, 320), w("1", 165, 320, 8)]
     tf = layout.table_fields(words)
     assert tf == {"series": "ΤΔΑ", "number": "47", "date": "2026-10-06"} and layout.invoice_from_table(tf) == "ΤΔΑ47"
+
+
+def test_learned_positions():
+    from erp import templates as T
+
+    def w(t, x, y):
+        return {"text": t, "x0": x, "y0": y, "x1": x + .06, "y1": y + .015}
+    page1 = [w("A-1023", .85, .06), w("30/10/2026", .2, .14), w("12/10/2026", .2, .30), w("47", .5, .5)]
+    page2 = [w("A-1024", .851, .061), w("31/10/2026", .2, .14), w("13/10/2026", .201, .302)]
+    t = {}
+    assert T.learn(t, "123456789", "invoice", page1, "INV-A-1023")      # user's value = prefix + printed text
+    assert T.learn(t, "123456789", "date", page1, "2026-10-12")
+    info = T.apply({"vat": "123456789", "words": page2, "invoice": "", "date": "2026-10-31"}, t)
+    assert (info["invoice"], info["date"], info["learned"]) == ("INV-A-1024", "2026-10-13", ["invoice", "date"])
+    assert T.apply({"vat": "999999999", "words": page2, "invoice": "x"}, t)["invoice"] == "x"   # other supplier untouched

@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (
     QFileDialog, QMessageBox, QScrollArea, QFrame, QAbstractItemView, QMenu, QSlider, QDialog, QComboBox,
     QFormLayout, QCompleter, QDialogButtonBox)
 
-from .. import pdf, analyze, naming, sender
+from .. import pdf, analyze, naming, sender, layout, templates as tpl
+from ..parser import parse_date, normalize
 from . import common
 from .common import RED, DateField
 from .viewer import PageViewer, FullscreenViewer
@@ -328,6 +329,9 @@ class WorkPage(QWidget):
         ml.addWidget(self.empty)
         self.viewer = PageViewer()
         self.viewer.page_changed.connect(self.select_page_quietly)
+        self.viewer.page_clicked.connect(self.page_clicked)
+        self._overlay_timer = QTimer(self, singleShot=True, interval=60, timeout=self.update_overlays)
+        self.viewer.shown.connect(lambda _: self._overlay_timer.start())
         self.viewer.fullscreen_requested.connect(lambda: self.preview(None))
         self.vsplit = QSplitter(Qt.Vertical)
         self.vsplit.addWidget(self.grid)
@@ -403,6 +407,8 @@ class WorkPage(QWidget):
                 self.watcher.addPath(self._folder)
             self.rescan()
         self.refresh_docs()
+        if hasattr(self, "_overlay_timer"):
+            self._overlay_timer.start()
 
     # ================================================================ queue
     def rescan(self):
@@ -588,7 +594,8 @@ class WorkPage(QWidget):
                     continue
                 try:
                     info = analyze.analyze_page(path, i, s.get("ocr_languages", "ell+eng"),
-                                                set(s.get("own_vat_numbers") or []), s.get("auto_rotate", True))
+                                                set(s.get("own_vat_numbers") or []), s.get("auto_rotate", True),
+                                                self.ctx.store.templates)
                 except Exception as e:
                     info = {"index": i, "blank": False, "rotation": 0, "source": "error", "error": str(e)}
                 common.on_main(lambda i=i, info=info: self.page_done(st, i, info))
@@ -610,6 +617,7 @@ class WorkPage(QWidget):
             self._names_timer.start()
             if info.get("rotation") and self.viewer.current_page() == i:
                 self.sync_viewer()
+            self._overlay_timer.start()
 
     def update_status(self, st):
         done = sum(x is not None for x in st.infos)
@@ -819,6 +827,115 @@ class WorkPage(QWidget):
                     self.sync_viewer()
                 self.viewer.show_page(idx)
 
+    # ---------------------------------------------------------------- click to fill / boxes
+    def _page_words(self, st, idx):
+        """(words, rotation from the words' frame to what the viewer shows) for a page."""
+        info = st.infos[idx] if 0 <= idx < len(st.infos) else None
+        if not info or not info.get("words"):
+            return [], 0
+        return info["words"], (st.pages[idx]["rot"] - info.get("words_rot", 0)) % 360
+
+    def page_clicked(self, idx, x, y, gpos):
+        st = self.states.get(self.current)
+        if not st or idx is None:
+            return
+        words, delta = self._page_words(st, idx)
+        if not words:
+            self.ctx.status.emit("This page hasn't been read yet - wait a moment and click again.")
+            return
+        wx, wy = layout.rotate_point(x, y, -delta)
+        w = layout.word_at(words, wx, wy)
+        doc = st.doc_of(idx)
+        if w is None or doc is None:
+            return
+        phrase = layout.phrase_around(words, w)
+        phrase_text = " ".join(v["text"] for v in phrase).strip(" |:.,")
+        word_text = w["text"].strip(" |:;,")
+        date = parse_date(normalize(word_text)) or parse_date(normalize(phrase_text))
+        m = QMenu(self)
+        m.addSection(f"Use “{word_text}” as…")
+        acts = [(f"Company:  {phrase_text[:40]}", "supplier", phrase_text),
+                (f"Invoice #:  {word_text}", "invoice", word_text)]
+        if date:
+            acts.append((f"Date:  {naming.fmt_date(date, '%d/%m/%Y')}", "date", date))
+        for text, field, value in acts:
+            a = QAction(text, m)
+            a.triggered.connect(lambda _=False, f=field, v=value: self.fill_from_page(st, doc, f, v))
+            m.addAction(a)
+        m.exec(gpos)
+
+    def fill_from_page(self, st, doc, field, value):
+        if field == "supplier":
+            value = naming.clean_supplier(value)
+        edits = st.edits.setdefault(doc["key"], {})
+        edits.pop("custom", None)
+        edits[field] = value
+        # learn the spot now, so other invoices of this supplier on screen are fixed right away
+        part = {"read": self.doc_fields(st, doc), "edits": {field: value},
+                "pages": [(p["index"], p["rot"]) for p in doc["pages"]]}
+        learned = field in tpl.FIELDS and self.learn_positions(st, [part])
+        if learned:
+            for other in st.documents():           # keep this document's own choice
+                if other["key"] != doc["key"]:
+                    st.edits.get(other["key"], {}).pop(field, None)
+            if not st.user_cut and all(i is not None for i in st.infos):
+                self.apply_smart(st=st)            # numbers can be read now -> find where invoices start
+                self.sync_viewer()
+        self.refresh_docs()
+        self.update_overlays()
+        others = [d for d in st.documents() if d["key"] != doc["key"]
+                  and self.doc_fields(st, d).get("vat") == part["read"].get("vat")]
+        self.ctx.status.emit("✔ Filled from the page" + (f" - 📍 learned for this supplier, {len(others)} other invoice(s) here updated"
+                                                         if learned and others else " - 📍 learned for this supplier" if learned else ""))
+
+    def update_overlays(self):
+        st = self.states.get(self.current)
+        idx = self.viewer.current_page()
+        if not st or idx is None or not self.ctx.settings.get("show_boxes", True):
+            self.viewer.set_overlays([])
+            return
+        words, delta = self._page_words(st, idx)
+        doc = st.doc_of(idx)
+        if not words or doc is None:
+            self.viewer.set_overlays([])
+            return
+        fields = self.doc_fields(st, doc)
+        edits = st.edits.get(doc["key"], {})
+        boxes = []
+        hits = layout.locate_phrase(words, edits.get("supplier") or "") or layout.locate_phrase(words, fields.get("company", ""))
+        if hits:
+            boxes.append(("Company", "#1D7FA6", {"x0": min(v["x0"] for v in hits), "y0": min(v["y0"] for v in hits),
+                                                  "x1": max(v["x1"] for v in hits), "y1": max(v["y1"] for v in hits)}))
+        for field, label, color in (("invoice", "Invoice #", "#D68910"), ("date", "Date", "#1E8449")):
+            w, _ = tpl.locate(words, field, edits.get(field) or fields.get(field, ""))
+            if w is not None:
+                boxes.append((label, color, w))
+        self.viewer.set_overlays([(*layout.rotate_box(b, delta), color, label) for label, color, b in boxes])
+
+    def learn_positions(self, st, parts):
+        """After sending: remember where the corrected invoice no. / date are printed, per supplier ΑΦΜ."""
+        learned = set()
+        for part in parts:
+            vat = part["read"].get("vat")
+            for field in tpl.FIELDS:
+                value = part["edits"].get(field)
+                if not vat or not value:
+                    continue
+                for idx, _rot in part["pages"]:
+                    info = st.infos[idx] if idx < len(st.infos) else None
+                    if info and info.get("words") and tpl.learn(self.ctx.store.templates, vat, field, info["words"], value):
+                        learned.add(vat)
+                        break
+        if learned:
+            self.ctx.store.save_templates()
+            # use the new positions straight away on files already read
+            for other in self.states.values():
+                for info in other.infos:
+                    if info and info.get("vat") in learned and info.get("read"):
+                        info.update({k: v for k, v in info["read"].items() if v is not None})
+                        tpl.apply(info, self.ctx.store.templates)
+        return learned
+
     def select_page_quietly(self, idx):
         if 0 <= idx < self.grid.count():
             self.grid.blockSignals(True)
@@ -917,6 +1034,7 @@ class WorkPage(QWidget):
         def typed():
             st.edits[key] = dict(card.nf.user)
             self.fill_card(st, self.doc_by_key(st, key), card, any(i is None for i in st.infos))
+            self._overlay_timer.start()
 
         def reset():
             st.edits.pop(key, None)
@@ -954,6 +1072,10 @@ class WorkPage(QWidget):
         edits = st.edits.get(doc["key"], {})
         card.nf.fill(self.suggested_values(st, doc, fields), edits, self.final_name(st, doc, fields, edits))
         bits = [x for x in (fields.get("vat") and f"ΑΦΜ {fields['vat']}", fields.get("mark") and f"ΜΑΡΚ {fields['mark']}") if x]
+        if any((st.infos[p["index"]] or {}).get("learned") for p in doc["pages"] if p["index"] < len(st.infos)):
+            bits.append("📍 learned spots")
+        if not reading and not bits:
+            bits.append("tip: click a word on the page to fill a box")
         card.info.setText(("⏳ reading…  " if reading else "") +
                           (" · ".join(bits) if bits else ("" if reading else
                            ("" if fields.get("invoice") or fields.get("date") or edits else "Nothing recognised - fill in the boxes"))))
@@ -993,6 +1115,7 @@ class WorkPage(QWidget):
         except sender.SendError as e:
             QMessageBox.warning(self, "Couldn't send", str(e))
             return
+        spots = self.learn_positions(st, parts)
         learned = False
         own = set(self.ctx.settings.get("own_vat_numbers") or [])
         for part in parts:
@@ -1002,7 +1125,8 @@ class WorkPage(QWidget):
             self.ctx.store.save_names()
         where = "the inbox" if to_inbox else "Drive"
         self.ctx.status.emit(f"✔ {len(written)} file(s) saved to {where}: " + ", ".join(os.path.basename(w) for w in written[:3])
-                             + (" …" if len(written) > 3 else ""))
+                             + (" …" if len(written) > 3 else "")
+                             + ("   ·   📍 learned where this supplier prints the number / date" if spots else ""))
         self.ctx.history_changed.emit()
         row = self.queue.currentRow()
         self.states.pop(st.path, None)

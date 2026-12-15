@@ -14,6 +14,7 @@ DEFAULT_SETTINGS = {
     "after_send": "done",                     # "done" = move original to Inbox\_done, "keep" = leave it
     "auto_rotate": True,
     "remove_blank": True,
+    "show_boxes": True,                       # coloured boxes on the page where values were found
     "smart_split_on_open": True,
     "own_vat_numbers": [],
     "ocr_languages": "ell+eng",
@@ -29,6 +30,7 @@ class Store:
         self.settings = {**DEFAULT_SETTINGS, **self._load("settings.json", {})}
         self.names = self._load("names.json", {})
         self.history = self._load("history.json", [])
+        self.templates = self._load("templates.json", {})   # ΑΦΜ -> where invoice no. / date are printed
 
     def _path(self, name):
         return os.path.join(self.folder, name)
@@ -50,6 +52,9 @@ class Store:
         if values:
             self.settings.update(values)
         self._save("settings.json", self.settings)
+
+    def save_templates(self):
+        self._save("templates.json", self.templates)
 
     def save_names(self):
         self._save("names.json", self.names)

@@ -74,7 +74,7 @@ class AutoNameDialog(QDialog):
                         infos = st.infos
                     else:
                         infos = [analyze.analyze_page(path, i, s.get("ocr_languages", "ell+eng"), own,
-                                                      s.get("auto_rotate", True))
+                                                      s.get("auto_rotate", True), self.ctx.store.templates)
                                  for i in range(pdf.page_count(path))]
                         if self.cancel.is_set():
                             return

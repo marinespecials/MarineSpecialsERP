@@ -1,7 +1,7 @@
 """Read each page (text layer or OCR), straighten scans, and find where documents start."""
 import re
 
-from . import pdf, ocr, qr, layout
+from . import pdf, ocr, qr, layout, templates as tpl
 from .parser import parse_invoice, normalize, guess_company
 
 MIN_TEXT_CHARS = 40
@@ -12,16 +12,17 @@ def has_usable_text(text):
     return sum(ch.isalnum() for ch in text or "") >= MIN_TEXT_CHARS
 
 
-def analyze_page(path, index, lang="ell+eng", own_vats=(), auto_rotate=True):
+def analyze_page(path, index, lang="ell+eng", own_vats=(), auto_rotate=True, templates=None):
     """Everything we can learn about one page. Slow for scans (OCR) - run in the background."""
     info = {"index": index, "blank": False, "rotation": 0, "source": "text", "text": ""}
     text = pdf.page_text(path, index)
-    qr_texts, words, height = [], [], 0
+    qr_texts, words, height, width = [], [], 0, 0
     if has_usable_text(text):
         qr_texts = qr.read_qr_codes(path, index)
         try:
             words = pdf.page_words(path, index)
-            height = pdf.page_size(path, index)[1]
+            width, height, page_rot = pdf.page_frame(path, index)
+            info["words_rot"] = (-page_rot) % 360      # words are in the page's unrotated space
         except Exception:
             words = []
     else:
@@ -35,13 +36,21 @@ def analyze_page(path, index, lang="ell+eng", own_vats=(), auto_rotate=True):
                 if info["rotation"]:
                     img = img.rotate(-info["rotation"], expand=True)
             words = ocr.ocr_words(img, lang)
-            height = img.height
+            width, height = img.size
+            info["words_rot"] = info["rotation"]         # words are on the straightened image
             text = layout.text_from_words(words)
             info["source"] = "ocr"
         else:
             info["source"] = "none"
         qr_texts = qr.read_qr_codes(None, image=img)
-    return _fields(info, text, words, height, own_vats, qr_texts)
+    info = _fields(info, text, words, height, own_vats, qr_texts)
+    if words and width and height:
+        info["words"] = [{"text": w["text"], "x0": w["x0"] / width, "y0": w["y0"] / height,
+                          "x1": w["x1"] / width, "y1": w["y1"] / height} for w in words]
+    info["read"] = {k: info.get(k) for k in ("invoice", "date", "company")}   # before any learning
+    if templates:
+        tpl.apply(info, templates)
+    return info
 
 
 def _fields(info, text, words, height, own_vats, qr_texts):

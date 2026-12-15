@@ -1,2 +1,2 @@
 # Overwritten automatically by the GitHub release build from the git tag (vX.Y.Z).
-VERSION = "3.3.0"
+VERSION = "3.4.0"

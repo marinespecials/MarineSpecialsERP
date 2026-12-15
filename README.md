@@ -20,6 +20,11 @@ file from its contents and saves it to Google Drive.**
 - **Reads table-style invoices:** headers like *ΣΕΙΡΑ | ΑΡΙΘΜΟΣ | ΗΜΕΡΟΜΗΝΙΑ* with the values underneath
   give e.g. `ΤΔΑ47` + `06/10/2026`. Scans are cleaned first (grey bars and table lines removed), and the issuer's ΑΦΜ
   is preferred over the customer's.
+- **Click to fill:** click any word on the big page and choose *Company / Invoice # / Date*. Coloured boxes show where
+  each value was found, so wrong reads stand out.
+- **Learns each supplier's layout:** after you correct the invoice number or date once (click or type), the app
+  remembers where that supplier (by ΑΦΜ) prints them, and reads that spot first next time. Other invoices of the
+  same supplier on screen update straight away. *Settings → Forget learned positions* resets it.
 - **✨ Auto-name all:** renames every PDF in the inbox to `COMPANY_INVOICE_DATE` in one go. You check the list first,
   and duplicates and unsure names are left unticked.
 - **Rename anything:** press **F2** on a file in the list to rename it with the same three boxes. The app never keeps

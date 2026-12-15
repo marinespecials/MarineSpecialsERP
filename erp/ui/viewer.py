@@ -2,8 +2,8 @@
 import os
 
 from PIL import ImageQt
-from PySide6.QtCore import Qt, QTimer, Signal, QPointF
-from PySide6.QtGui import QPixmap, QShortcut, QKeySequence
+from PySide6.QtCore import Qt, QTimer, Signal, QPointF, QPoint, QRectF, QEvent
+from PySide6.QtGui import QPixmap, QShortcut, QKeySequence, QPainter, QColor, QPen, QFont
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QDialog, QFrame)
 
 from .. import pdf
@@ -36,6 +36,8 @@ class PageViewer(QWidget):
     """Shows one page large. Pages come from a callback so rotations / removed pages stay in sync."""
     page_changed = Signal(int)          # index of the page now shown
     fullscreen_requested = Signal()
+    page_clicked = Signal(int, float, float, QPoint)
+    shown = Signal(int)                  # a page was (re)rendered   # page index, x / y as fractions of the shown page, screen pos
 
     def __init__(self, show_fullscreen_button=True):
         super().__init__()
@@ -84,6 +86,10 @@ class PageViewer(QWidget):
         self.area.setFrameShape(QFrame.StyledPanel)
         self.area.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.label = QLabel(alignment=Qt.AlignHCenter | Qt.AlignTop)
+        self.label.installEventFilter(self)
+        self.label.setCursor(Qt.CrossCursor)
+        self._base = None            # rendered page without the coloured boxes
+        self.overlays = []           # [(x0, y0, x1, y1, "#color", "label")] as fractions of the shown page
         self.label.setText("Click a page to see it here")
         self.area.setWidget(self.label)
         self.area.zoom_requested.connect(self.zoom_at)
@@ -114,6 +120,8 @@ class PageViewer(QWidget):
 
     def clear(self):
         self.path, self.pages = None, []
+        self._base = None
+        self.overlays = []
         self.label.setPixmap(QPixmap())
         self.label.setText("Click a page to see it here")
         self._update_bar()
@@ -194,8 +202,9 @@ class PageViewer(QWidget):
         self._fit_dpi = avail / (w / 72)
         dpi = min(MAX_DPI, self._fit_dpi * (self.zoom or 1.0))
         img = pdf.render(self.path, idx, dpi, rotation=rot).convert("RGB")
-        self.label.setPixmap(QPixmap.fromImage(ImageQt.ImageQt(img)))
-        self.label.adjustSize()
+        self._base = QPixmap.fromImage(ImageQt.ImageQt(img))
+        self._paint()
+        self.shown.emit(idx)
         hbar, vbar = self.area.horizontalScrollBar(), self.area.verticalScrollBar()
         if self._anchor:
             fx, fy, point = self._anchor
@@ -207,6 +216,53 @@ class PageViewer(QWidget):
         elif self._scroll_to == "bottom":
             QTimer.singleShot(0, lambda: vbar.setValue(vbar.maximum()))
         self._update_bar()
+
+    def set_overlays(self, overlays):
+        """Coloured boxes over the page (no re-render)."""
+        if overlays != self.overlays:
+            self.overlays = list(overlays)
+            self._paint()
+
+    def _paint(self):
+        if self._base is None:
+            return
+        pm = QPixmap(self._base)
+        if self.overlays:
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            W, H = pm.width(), pm.height()
+            f = QFont()
+            f.setPointSize(8)
+            f.setBold(True)
+            p.setFont(f)
+            for x0, y0, x1, y1, color, text in self.overlays:
+                c = QColor(color)
+                r = QRectF(x0 * W - 3, y0 * H - 3, (x1 - x0) * W + 6, (y1 - y0) * H + 6)
+                fill = QColor(c)
+                fill.setAlpha(40)
+                p.fillRect(r, fill)
+                p.setPen(QPen(c, 2))
+                p.drawRect(r)
+                if text:
+                    tw = p.fontMetrics().horizontalAdvance(text) + 8
+                    tag = QRectF(r.left(), r.top() - 15, tw, 14)
+                    p.fillRect(tag, c)
+                    p.setPen(QColor("white"))
+                    p.drawText(tag, Qt.AlignCenter, text)
+            p.end()
+        self.label.setPixmap(pm)
+        self.label.adjustSize()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.label and ev.type() == QEvent.MouseButtonRelease and ev.button() == Qt.LeftButton \
+                and self.pages and self._base is not None:
+            pm = self.label.pixmap()
+            off_x = max(0, (self.label.width() - pm.width()) / 2)
+            x = (ev.position().x() - off_x) / pm.width()
+            y = ev.position().y() / pm.height()
+            if 0 <= x <= 1 and 0 <= y <= 1:
+                self.page_clicked.emit(self.current_page(), x, y, ev.globalPosition().toPoint())
+        return super().eventFilter(obj, ev)
 
     def _update_bar(self):
         n = len(self.pages)
